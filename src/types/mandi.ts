@@ -10,19 +10,34 @@ export type VoiceProvider = 'browser' | 'whisper' | 'unsupported';
 
 export type VoiceState = 'idle' | 'listening' | 'transcribing' | 'error';
 
+export type MissingField = 'crop' | 'quantity' | 'offer';
+
 export interface PriceRange {
   min: number;
   modal: number;
   max: number;
 }
 
+export interface MarketReference extends PriceRange {
+  marketId: string;
+  marketName: string;
+  state: string;
+  unit: 'quintal';
+  reportedAt: string;
+  source: string;
+  isSample: boolean;
+}
+
 export interface ParsedOffer {
-  kind: 'offer' | 'followup' | 'greeting' | 'text';
+  kind: 'offer' | 'followup' | 'incomplete' | 'greeting' | 'text';
   crop: CropKey | null;
   quantity: number | null;
   offer: number | null;
   unit: 'quintal' | 'kg' | null;
+  missingFields: MissingField[];
   needsUnitConfirmation: boolean;
+  isPerKiloExplicit: boolean;
+  confidence: 'high' | 'medium' | 'low';
   raw: string;
 }
 
@@ -40,9 +55,10 @@ export interface ActiveDeal {
   offer: number;
   initial: number;
   current: number;
-  market: PriceRange;
+  market: MarketReference;
   verdict: Verdict;
   counter: number;
+  freshnessWarning?: string;
   stages: NegotiationStage[];
 }
 
@@ -53,4 +69,5 @@ export interface SaleRecord {
   final: number;
   date: string;
   difference: number;
+  marketName?: string;
 }

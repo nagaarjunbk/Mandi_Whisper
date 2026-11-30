@@ -47,13 +47,28 @@ declare global {
 
 interface UseVoiceAssistantOptions {
   language: LanguageCode;
+  voiceOutputEnabled: boolean;
   getCurrentText: () => string;
   onTranscriptChange: (nextText: string) => void;
   onSpeechComplete: (finalText: string) => void;
 }
 
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = result.indexOf(',');
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.onerror = () => reject(reader.error ?? new Error('Failed to encode audio'));
+    reader.readAsDataURL(blob);
+  });
+}
+
 export function useVoiceAssistant({
   language,
+  voiceOutputEnabled,
   getCurrentText,
   onTranscriptChange,
   onSpeechComplete
@@ -68,6 +83,7 @@ export function useVoiceAssistant({
   const audioChunksRef = useRef<Blob[]>([]);
   const lastErrorRef = useRef<string | null>(null);
   const latestTextRef = useRef<string>('');
+  const voicesRef = useRef<SpeechSynthesisVoice[]>([]);
 
   const hasBrowserSR =
     typeof window !== 'undefined' &&
@@ -84,6 +100,18 @@ export function useVoiceAssistant({
   }, [language, t.hintDefault]);
 
   useEffect(() => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const loadVoices = () => {
+      voicesRef.current = window.speechSynthesis.getVoices();
+    };
+    loadVoices();
+    window.speechSynthesis.addEventListener?.('voiceschanged', loadVoices);
+    return () => {
+      window.speechSynthesis.removeEventListener?.('voiceschanged', loadVoices);
+    };
+  }, []);
+
+  useEffect(() => {
     fetch('/api/health')
       .then(res => (res.ok ? res.json() : null))
       .then(data => {
@@ -97,20 +125,22 @@ export function useVoiceAssistant({
   }, []);
 
   const speak = useCallback(
-    (text: string) => {
+    (text: string, force = false) => {
+      if (!voiceOutputEnabled && !force) return;
       if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(text);
       utterance.lang = language;
       utterance.rate = 0.92;
-      const voices = window.speechSynthesis.getVoices();
-      const match = voices.find(v =>
-        v.lang.toLowerCase().startsWith(language.slice(0, 2).toLowerCase())
-      );
+      const voices = voicesRef.current.length ? voicesRef.current : window.speechSynthesis.getVoices();
+      const langPrefix = language.slice(0, 2).toLowerCase();
+      const match =
+        voices.find(v => v.lang.toLowerCase() === language.toLowerCase()) ??
+        voices.find(v => v.lang.toLowerCase().startsWith(langPrefix));
       if (match) utterance.voice = match;
       window.speechSynthesis.speak(utterance);
     },
-    [language]
+    [language, voiceOutputEnabled]
   );
 
   const getErrorMessage = useCallback(
@@ -147,10 +177,7 @@ export function useVoiceAssistant({
 
         try {
           const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
-          const buffer = await blob.arrayBuffer();
-          const base64 = btoa(
-            new Uint8Array(buffer).reduce((data, byte) => data + String.fromCharCode(byte), '')
-          );
+          const base64 = await blobToBase64(blob);
           const res = await fetch('/api/transcribe', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },

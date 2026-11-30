@@ -1,12 +1,15 @@
-import { SAMPLE_PRICES, TRANSLATIONS } from '../data/crops.ts';
-import type { ActiveDeal, CropKey, LangKey, Verdict } from '../types/mandi.ts';
+import { TRANSLATIONS } from '../data/crops.ts';
+import { checkFreshness, sampleMarketAdapter } from './marketAdapter.ts';
+import type { ActiveDeal, CropKey, LangKey, MarketReference, Verdict } from '../types/mandi.ts';
 
 export function formatMoney(amount: number): string {
   return '₹' + Number(amount).toLocaleString('en-IN');
 }
 
-export function evaluateOffer(crop: CropKey, offer: number): { verdict: Verdict; counter: number } {
-  const market = SAMPLE_PRICES[crop];
+export function evaluateOfferFromMarket(
+  market: Pick<MarketReference, 'min' | 'modal' | 'max'>,
+  offer: number
+): { verdict: Verdict; counter: number } {
   if (offer < market.min) {
     return { verdict: 'low', counter: Math.max(market.min, Math.round(market.modal)) };
   }
@@ -19,7 +22,23 @@ export function evaluateOffer(crop: CropKey, offer: number): { verdict: Verdict;
   return { verdict: 'good', counter: offer };
 }
 
-export function buildAdviceText(verdict: Verdict, counter: number, lang: LangKey): string {
+export function evaluateOffer(
+  crop: CropKey,
+  offer: number,
+  marketId?: string
+): { verdict: Verdict; counter: number; market: MarketReference } {
+  const market = sampleMarketAdapter.getReferencePrice(crop, marketId);
+  const { verdict, counter } = evaluateOfferFromMarket(market, offer);
+  return { verdict, counter, market };
+}
+
+export function buildAdviceText(
+  verdict: Verdict,
+  counter: number,
+  lang: LangKey,
+  previousOffer?: number,
+  currentOffer?: number
+): string {
   const t = TRANSLATIONS[lang];
   const advice =
     verdict === 'low'
@@ -30,18 +49,29 @@ export function buildAdviceText(verdict: Verdict, counter: number, lang: LangKey
           ? t.adviceFair
           : t.adviceGood;
 
+  const improvedPrefix =
+    previousOffer !== undefined && currentOffer !== undefined && currentOffer > previousOffer
+      ? `${t.offerImprovedPrefix} `
+      : '';
+
   if (verdict === 'good') {
-    return lang === 'en' ? advice : `${t[verdict]}. ${advice}`;
+    return lang === 'en' ? `${improvedPrefix}${advice}` : `${improvedPrefix}${t[verdict]}. ${advice}`;
   }
   if (lang === 'en') {
-    return `${advice} ${formatMoney(counter)} per ${t.unitLabel}.`;
+    return `${improvedPrefix}${advice} ${formatMoney(counter)} per ${t.unitLabel}.`;
   }
-  return `${t[verdict]}. ${advice} ${formatMoney(counter)} / ${t.unitLabel}.`;
+  return `${improvedPrefix}${t[verdict]}. ${advice} ${formatMoney(counter)} / ${t.unitLabel}.`;
 }
 
-export function createDeal(crop: CropKey, quantity: number, offer: number): ActiveDeal {
-  const market = SAMPLE_PRICES[crop];
-  const { verdict, counter } = evaluateOffer(crop, offer);
+export function createDeal(
+  crop: CropKey,
+  quantity: number,
+  offer: number,
+  marketId?: string
+): ActiveDeal {
+  const { verdict, counter, market } = evaluateOffer(crop, offer, marketId);
+  const freshness = checkFreshness(market.reportedAt);
+
   return {
     crop,
     quantity,
@@ -51,6 +81,7 @@ export function createDeal(crop: CropKey, quantity: number, offer: number): Acti
     market,
     verdict,
     counter,
+    freshnessWarning: freshness.isStale && !market.isSample ? freshness.label : undefined,
     stages: [
       {
         stage: 'Initial',
@@ -64,8 +95,8 @@ export function createDeal(crop: CropKey, quantity: number, offer: number): Acti
 }
 
 export function appendFollowupOffer(deal: ActiveDeal, newOffer: number): ActiveDeal {
-  const { verdict, counter } = evaluateOffer(deal.crop, newOffer);
-  const nextCounter = Math.max(newOffer, counter);
+  const { verdict, counter } = evaluateOfferFromMarket(deal.market, newOffer);
+  const nextCounter = Math.max(deal.market.min, newOffer, counter);
   return {
     ...deal,
     offer: newOffer,
